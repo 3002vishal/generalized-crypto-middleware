@@ -61,8 +61,7 @@ public class EnrollmentService {
             String locality,
             String state,
             String country,
-            Map<String, String> serviceRoles,
-            String pin) throws Exception {
+            Map<String, String> serviceRoles) throws Exception {
 
 
         // =====================================================
@@ -110,12 +109,6 @@ public class EnrollmentService {
         if (country == null || country.isBlank()) {
             throw new IllegalArgumentException(
                     "Country is required."
-            );
-        }
-
-        if (pin == null || pin.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Token PIN is required."
             );
         }
 
@@ -678,12 +671,19 @@ public class EnrollmentService {
         /*
          * This associates the certificate chain with
          * the private key under the supplied alias.
+         *
+         * NOTE: the PKCS#11 session is already
+         * authenticated (login happened earlier), so
+         * this protection parameter is not used by the
+         * token to re-verify identity - it is only here
+         * to satisfy the KeyStore API contract. No PIN
+         * is required or passed.
          */
 
         keyStore.setKeyEntry(
                 alias,
                 privateKey,
-                pin.toCharArray(),
+                null,
                 chain
         );
 
@@ -710,9 +710,7 @@ public class EnrollmentService {
             entry =
                     keyStore.getEntry(
                             alias,
-                            new KeyStore.PasswordProtection(
-                                    pin.toCharArray()
-                            )
+                            null
                     );
 
         } catch (Exception e) {

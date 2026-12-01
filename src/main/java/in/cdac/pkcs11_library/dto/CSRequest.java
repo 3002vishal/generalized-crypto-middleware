@@ -12,4 +12,5 @@ public class CSRequest
     private String locality;
     private String state;
     private String country;
+    private String email;
 }

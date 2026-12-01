@@ -2,7 +2,9 @@ package in.cdac.pkcs11_library.service;
 
 import in.cdac.pkcs11_library.model.SessionInfo;
 
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
@@ -61,6 +63,7 @@ public class EnrollmentService {
             String locality,
             String state,
             String country,
+            String email,
             Map<String, String> serviceRoles) throws Exception {
 
 
@@ -117,6 +120,8 @@ public class EnrollmentService {
                     "Service roles cannot be null."
             );
         }
+
+        Extensions requestedExtensions = CsrExtensions.forEmail(email);
 
 
         // =====================================================
@@ -296,6 +301,14 @@ public class EnrollmentService {
                         subject,
                         publicKey
                 );
+
+        // Request the email SAN in the certificate issued by the CA.
+        if (requestedExtensions != null) {
+            csrBuilder.addAttribute(
+                    PKCSObjectIdentifiers.pkcs_9_at_extensionRequest,
+                    requestedExtensions
+            );
+        }
 
 
         // =====================================================

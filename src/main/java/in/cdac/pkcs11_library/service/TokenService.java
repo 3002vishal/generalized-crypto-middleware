@@ -15,34 +15,53 @@ import java.util.List;
 public class TokenService {
 
     private final PKCS11Library pkcs11;
+    private boolean ownsInitialization;
 
     public TokenService(String dllPath) {
-        this.pkcs11 = PKCS11Library.load(dllPath);
+        this(PKCS11Library.load(dllPath));
+    }
+
+    TokenService(PKCS11Library pkcs11) {
+        this.pkcs11 = pkcs11;
     }
 
     public void initialize() {
+
+        if (ownsInitialization) {
+            return;
+        }
 
         NativeLong rv = pkcs11.C_Initialize(null);
 
         System.out.println("Return Value: " + rv.longValue());
 
         if (rv.longValue() == 0) {
+            ownsInitialization = true;
             System.out.println("PKCS#11 Initialized Successfully");
+        } else if (rv.longValue() == 0x191) {
+            System.out.println("PKCS#11 is already initialized; using the existing module.");
         } else {
-            System.out.println("Initialization Failed");
+            throw new IllegalStateException(
+                    "PKCS#11 initialization failed: 0x%08X".formatted(rv.longValue()));
         }
     }
 
     public void finalizeLibrary() {
 
+        if (!ownsInitialization) {
+            return;
+        }
+
         NativeLong rv = pkcs11.C_Finalize(null);
 
         System.out.println("Finalize Return Value: " + rv.longValue());
 
-        if (rv.longValue() == 0)
+        if (rv.longValue() == 0) {
+            ownsInitialization = false;
             System.out.println("PKCS#11 Finalized Successfully");
-        else
+        } else {
             System.out.println("Finalize Failed");
+        }
     }
 
     public List<TokenInfo> getSlots() {
@@ -51,7 +70,7 @@ public class TokenService {
         NativeLongByReference slotCount = new NativeLongByReference();
 
         NativeLong rv = pkcs11.C_GetSlotList(
-                true,
+                (byte) 1,
                 null,
                 slotCount);
 
@@ -60,20 +79,29 @@ public class TokenService {
             return new ArrayList<>();
         }
 
-        long count = slotCount.getValue().longValue();
+        long count = unsignedNativeLong(slotCount.getValue());
+
+        if (count > Integer.MAX_VALUE || count < 0) {
+            throw new IllegalStateException("PKCS#11 returned an invalid slot count: " + count);
+        }
 
         System.out.println("Number of Slots : " + count);
 
         NativeLong[] slots = new NativeLong[(int) count];
 
         rv = pkcs11.C_GetSlotList(
-                true,
+                (byte) 1,
                 slots,
                 slotCount);
 
         if (rv.longValue() != 0) {
             System.out.println("Second call failed : " + rv.longValue());
             return new ArrayList<>();
+        }
+
+        count = unsignedNativeLong(slotCount.getValue());
+        if (count > slots.length || count < 0) {
+            throw new IllegalStateException("PKCS#11 returned a slot count larger than the supplied buffer.");
         }
 
         System.out.println("\nSlot IDs:");
@@ -97,7 +125,7 @@ public class TokenService {
                     new String(info.serialNumber).trim();
 
             TokenInfo token = new TokenInfo(
-                    slots[i].longValue(),
+                    unsignedNativeLong(slots[i]),
                     label,
                     manufacturer,
                     model,
@@ -107,5 +135,11 @@ public class TokenService {
             tokens.add(token);
         }
         return tokens;
+    }
+
+    private static long unsignedNativeLong(NativeLong value) {
+        return NativeLong.SIZE == 4
+                ? Integer.toUnsignedLong(value.intValue())
+                : value.longValue();
     }
 }

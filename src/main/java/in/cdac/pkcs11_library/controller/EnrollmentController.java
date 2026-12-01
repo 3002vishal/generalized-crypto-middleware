@@ -44,6 +44,7 @@ public class EnrollmentController {
                             request.getLocality(),
                             request.getState(),
                             request.getCountry(),
+                            request.getEmail(),
                             request.getServiceRoles()
                     );
 

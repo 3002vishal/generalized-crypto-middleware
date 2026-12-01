@@ -8,14 +8,18 @@ import org.springframework.stereotype.Service;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.stream.Stream;
 
 @Service
 public class VendorScannerService {
@@ -39,18 +43,38 @@ public class VendorScannerService {
             }
 
             if (Files.isRegularFile(path) && path.toString().toLowerCase(Locale.ROOT).endsWith(".dll")) {
-                if (isLikelyPkcs11Library(path)) {
-                    dllPaths.add(path.toString());
-                }
+                // Explicitly configured libraries may use vendor-specific filenames.
+                dllPaths.add(path.toString());
                 continue;
             }
 
-            try (Stream<Path> files = Files.walk(path, 3)) {
-                files.filter(Files::isRegularFile)
-                        .filter(p -> p.toString().toLowerCase(Locale.ROOT).endsWith(".dll"))
-                        .filter(this::isLikelyPkcs11Library)
-                        .map(Path::toString)
-                        .forEach(dllPaths::add);
+            try {
+                Files.walkFileTree(path, EnumSet.noneOf(FileVisitOption.class), 3,
+                        new SimpleFileVisitor<Path>() {
+                            @Override
+                            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                                if (attributes.isRegularFile()
+                                        && file.toString().toLowerCase(Locale.ROOT).endsWith(".dll")
+                                        && isLikelyPkcs11Library(file)) {
+                                    dllPaths.add(file.toString());
+                                }
+                                return FileVisitResult.CONTINUE;
+                            }
+
+                            @Override
+                            public FileVisitResult visitFileFailed(Path file, IOException exception) {
+                                System.out.println("Unable to scan path. Skipping: " + file);
+                                return FileVisitResult.CONTINUE;
+                            }
+
+                            @Override
+                            public FileVisitResult postVisitDirectory(Path directory, IOException exception) {
+                                if (exception != null) {
+                                    System.out.println("Unable to finish scanning directory: " + directory);
+                                }
+                                return FileVisitResult.CONTINUE;
+                            }
+                        });
             } catch (IOException ex) {
                 System.out.println("Unable to scan directory: " + path);
             }
@@ -105,11 +129,8 @@ public class VendorScannerService {
         return normalized.contains("pkcs11")
                 || normalized.contains("p11")
                 || normalized.contains("cryptoki")
-                || normalized.contains("token")
-                || normalized.contains("sign")
-                || normalized.contains("aetpkss")
-                || normalized.contains("eps")
-                || normalized.contains("signature");
+                || normalized.equals("aetpkss1.dll")
+                || normalized.startsWith("eps2003");
     }
 
     private String extractVendorName(String dllPath) {
@@ -155,23 +176,26 @@ public class VendorScannerService {
                 TokenService tokenService = new TokenService(vendor.getDllPath());
                 tokenService.initialize();
 
-                List<TokenInfo> tokens = tokenService.getSlots();
-                for (TokenInfo token : tokens) {
-                    TokenInfo vendorToken = new TokenInfo(
-                            vendor,
-                            token.getSlotId(),
-                            token.getLabel(),
-                            token.getManufacturer(),
-                            token.getModel(),
-                            token.getSerialNumber()
-                    );
-                    connectedTokens.add(vendorToken);
+                try {
+                    List<TokenInfo> tokens = tokenService.getSlots();
+                    for (TokenInfo token : tokens) {
+                        TokenInfo vendorToken = new TokenInfo(
+                                vendor,
+                                token.getSlotId(),
+                                token.getLabel(),
+                                token.getManufacturer(),
+                                token.getModel(),
+                                token.getSerialNumber()
+                        );
+                        connectedTokens.add(vendorToken);
+                    }
+                } finally {
+                    tokenService.finalizeLibrary();
                 }
-
-                tokenService.finalizeLibrary();
             }
-            catch (Exception ex) {
-                System.out.println("Unable to scan vendor: " + vendor.getName());
+            catch (Exception | UnsatisfiedLinkError ex) {
+                System.out.println("Unable to scan vendor: " + vendor.getName()
+                        + " (" + vendor.getDllPath() + "). Skipping: " + ex.getMessage());
             }
         }
         return connectedTokens;

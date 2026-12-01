@@ -14,8 +14,8 @@ public class EnrollmentRequest {
     private String locality;
     private String state;
     private String country;
+    private String email;
     private Map<String , String> serviceRoles;
-    private String pin;
 
     // getters and setters
 }

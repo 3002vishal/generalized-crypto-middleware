@@ -44,8 +44,8 @@ public class EnrollmentController {
                             request.getLocality(),
                             request.getState(),
                             request.getCountry(),
-                            request.getServiceRoles(),
-                            request.getPin()
+                            request.getEmail(),
+                            request.getServiceRoles()
                     );
 
             return ResponseEntity.ok(

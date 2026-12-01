@@ -29,7 +29,8 @@ public class CSRController {
                         request.getOrganizationalUnit(),
                         request.getLocality(),
                         request.getState(),
-                        request.getCountry()
+                        request.getCountry(),
+                        request.getEmail()
                 );
 
         return ResponseEntity.ok(response);

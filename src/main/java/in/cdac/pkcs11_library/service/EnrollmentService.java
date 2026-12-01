@@ -2,7 +2,9 @@ package in.cdac.pkcs11_library.service;
 
 import in.cdac.pkcs11_library.model.SessionInfo;
 
+import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.openssl.jcajce.JcaPEMWriter;
 import org.bouncycastle.operator.ContentSigner;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
@@ -61,8 +63,8 @@ public class EnrollmentService {
             String locality,
             String state,
             String country,
-            Map<String, String> serviceRoles,
-            String pin) throws Exception {
+            String email,
+            Map<String, String> serviceRoles) throws Exception {
 
 
         // =====================================================
@@ -113,17 +115,13 @@ public class EnrollmentService {
             );
         }
 
-        if (pin == null || pin.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Token PIN is required."
-            );
-        }
-
         if (serviceRoles == null) {
             throw new IllegalArgumentException(
                     "Service roles cannot be null."
             );
         }
+
+        Extensions requestedExtensions = CsrExtensions.forEmail(email);
 
 
         // =====================================================
@@ -303,6 +301,14 @@ public class EnrollmentService {
                         subject,
                         publicKey
                 );
+
+        // Request the email SAN in the certificate issued by the CA.
+        if (requestedExtensions != null) {
+            csrBuilder.addAttribute(
+                    PKCSObjectIdentifiers.pkcs_9_at_extensionRequest,
+                    requestedExtensions
+            );
+        }
 
 
         // =====================================================
@@ -678,12 +684,19 @@ public class EnrollmentService {
         /*
          * This associates the certificate chain with
          * the private key under the supplied alias.
+         *
+         * NOTE: the PKCS#11 session is already
+         * authenticated (login happened earlier), so
+         * this protection parameter is not used by the
+         * token to re-verify identity - it is only here
+         * to satisfy the KeyStore API contract. No PIN
+         * is required or passed.
          */
 
         keyStore.setKeyEntry(
                 alias,
                 privateKey,
-                pin.toCharArray(),
+                null,
                 chain
         );
 
@@ -710,9 +723,7 @@ public class EnrollmentService {
             entry =
                     keyStore.getEntry(
                             alias,
-                            new KeyStore.PasswordProtection(
-                                    pin.toCharArray()
-                            )
+                            null
                     );
 
         } catch (Exception e) {

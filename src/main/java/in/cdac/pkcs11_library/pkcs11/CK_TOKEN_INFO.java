@@ -1,6 +1,7 @@
 package in.cdac.pkcs11_library.pkcs11;
 
 
+import com.sun.jna.NativeLong;
 import com.sun.jna.Structure;
 import java.util.List;
 
@@ -11,24 +12,25 @@ public class CK_TOKEN_INFO extends Structure {
     public byte[] model = new byte[16];
     public byte[] serialNumber = new byte[16];
 
-    public long flags;
+    // CK_FLAGS and CK_ULONG use C unsigned long, which is 32 bits on Windows.
+    public NativeLong flags = new NativeLong();
 
-    public long ulMaxSessionCount;
-    public long ulSessionCount;
-    public long ulMaxRwSessionCount;
-    public long ulRwSessionCount;
+    public NativeLong ulMaxSessionCount = new NativeLong();
+    public NativeLong ulSessionCount = new NativeLong();
+    public NativeLong ulMaxRwSessionCount = new NativeLong();
+    public NativeLong ulRwSessionCount = new NativeLong();
 
-    public long ulMaxPinLen;
-    public long ulMinPinLen;
+    public NativeLong ulMaxPinLen = new NativeLong();
+    public NativeLong ulMinPinLen = new NativeLong();
 
-    public long ulTotalPublicMemory;
-    public long ulFreePublicMemory;
+    public NativeLong ulTotalPublicMemory = new NativeLong();
+    public NativeLong ulFreePublicMemory = new NativeLong();
 
-    public long ulTotalPrivateMemory;
-    public long ulFreePrivateMemory;
+    public NativeLong ulTotalPrivateMemory = new NativeLong();
+    public NativeLong ulFreePrivateMemory = new NativeLong();
 
-    public CK_VERSION hardwareVersion;
-    public CK_VERSION firmwareVersion;
+    public CK_VERSION hardwareVersion = new CK_VERSION();
+    public CK_VERSION firmwareVersion = new CK_VERSION();
 
     public byte[] utcTime = new byte[16];
 

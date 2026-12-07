@@ -2,102 +2,70 @@ package in.cdac.pkcs11_library.service;
 
 import in.cdac.pkcs11_library.model.TokenInfo;
 import in.cdac.pkcs11_library.model.Vendor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 @Service
 public class VendorScannerService {
+    private static final Logger log = LoggerFactory.getLogger(VendorScannerService.class);
+    private final List<Vendor> supportedVendors;
+    // Keep native handles alive for the process lifetime. Scanning must not unload
+    // or finalize a library which can also be used by a signing provider.
+    private final Map<String, TokenService> libraries = new LinkedHashMap<>();
 
-    public List<TokenInfo> connectedTokens = new ArrayList<>();
-
-    private List<Vendor> getSupportedVendors(){
-        List<Vendor> vendors = new ArrayList<>();
-
-        vendors.add(
-                new Vendor(
-                        "SafeSign",
-                        "C:\\Windows\\System32\\aetpkss1.dll"
-                )
-        );
-
-        vendors.add(
-                new Vendor(
-                        "eMudhra",
-                        "C:\\Program Files\\eMudhra\\emudhra-pkcs11.dll"
-                )
-        );
-
-        vendors.add(
-                new Vendor(
-                        "WatchData",
-                        "C:\\Windows\\System32\\SignatureP11.dll"
-                )
-        );
-
-        vendors.add(
-                new Vendor(
-                        "Feitian",
-                        "C:\\Windows\\System32\\eps2003csp11.dll"
-                )
-        );
-
-        return vendors;
-    }
-
-    public List<TokenInfo> scan() {
-        List<TokenInfo> connectedTokens = new ArrayList<>();
-        for (Vendor vendor : getSupportedVendors()) {
-
-            System.out.println("\nScanning Vendor : " + vendor.getName());
-
-            File dll = new File(vendor.getDllPath());
-
-            if (!dll.exists()) {
-
-                System.out.println("Library not found. Skipping...");
+    public VendorScannerService(@Value("${bridge.pkcs11-libraries:}") String configuredLibraries) {
+        Map<String, Vendor> vendors = new LinkedHashMap<>();
+        add(vendors, "SafeSign", "C:\\Windows\\System32\\aetpkss1.dll");
+        add(vendors, "eMudhra", "C:\\Program Files\\eMudhra\\emudhra-pkcs11.dll");
+        add(vendors, "WatchData", "C:\\Windows\\System32\\SignatureP11.dll");
+        add(vendors, "Feitian", "C:\\Windows\\System32\\eps2003csp11.dll");
+        for (String entry : configuredLibraries.split(";")) {
+            if (entry.isBlank()) {
                 continue;
             }
-
-            try {
-
-                TokenService tokenService =
-                        new TokenService(vendor.getDllPath());
-
-                tokenService.initialize();
-
-                List<TokenInfo> tokens =
-                        tokenService.getSlots();
-
-                for (TokenInfo token : tokens) {
-
-                    TokenInfo vendorToken =
-                            new TokenInfo(
-                                    vendor,
-                                    token.getSlotId(),
-                                    token.getLabel(),
-                                    token.getManufacturer(),
-                                    token.getModel(),
-                                    token.getSerialNumber()
-                            );
-
-                    connectedTokens.add(vendorToken);
-                }
-
-                tokenService.finalizeLibrary();
-
+            String[] parts = entry.split("=", 2);
+            if (parts.length != 2 || parts[0].isBlank() || parts[1].isBlank()
+                    || !Path.of(parts[1].trim()).isAbsolute()) {
+                throw new IllegalArgumentException(
+                        "bridge.pkcs11-libraries must contain Name=absolutePath entries separated by semicolons.");
             }
-            catch (Exception ex) {
+            add(vendors, parts[0].trim(), parts[1].trim());
+        }
+        supportedVendors = List.copyOf(vendors.values());
+    }
 
-                System.out.println("Unable to scan vendor: "
-                        + vendor.getName());
+    private static void add(Map<String, Vendor> vendors, String name, String path) {
+        vendors.put(Path.of(path).toAbsolutePath().normalize().toString().toLowerCase(Locale.ROOT),
+                new Vendor(name, path));
+    }
 
+    public synchronized List<TokenInfo> scan() {
+        List<TokenInfo> connectedTokens = new ArrayList<>();
+        for (Vendor vendor : supportedVendors) {
+            if (!Files.isRegularFile(Path.of(vendor.getDllPath()))) {
+                continue;
+            }
+            try {
+                TokenService tokenService = libraries.computeIfAbsent(vendor.getDllPath(), TokenService::new);
+                for (TokenInfo token : tokenService.getSlots()) {
+                    connectedTokens.add(new TokenInfo(vendor, token.getSlotId(), token.getLabel(),
+                            token.getManufacturer(), token.getModel(), token.getSerialNumber()));
+                }
+            } catch (Exception | LinkageError error) {
+                // One missing dependency or wrong-bitness DLL must not hide other tokens.
+                log.warn("Unable to scan token driver {}: {}", vendor.getName(), error.getMessage());
             }
         }
         return connectedTokens;
     }
-
-
 }

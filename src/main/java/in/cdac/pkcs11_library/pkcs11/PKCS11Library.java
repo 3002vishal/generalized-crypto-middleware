@@ -24,7 +24,7 @@ public interface PKCS11Library extends Library {
     );
 
     NativeLong C_GetSlotList(
-            boolean tokenPresent,
+            byte tokenPresent,
             NativeLong[] pSlotList,
             NativeLongByReference pulCount
     );

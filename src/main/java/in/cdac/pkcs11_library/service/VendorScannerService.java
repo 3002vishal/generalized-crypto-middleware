@@ -25,10 +25,44 @@ public class VendorScannerService {
 
     public VendorScannerService(@Value("${bridge.pkcs11-libraries:}") String configuredLibraries) {
         Map<String, Vendor> vendors = new LinkedHashMap<>();
-        add(vendors, "SafeSign", "C:\\Windows\\System32\\aetpkss1.dll");
-        add(vendors, "eMudhra", "C:\\Program Files\\eMudhra\\emudhra-pkcs11.dll");
+
+        // Feitian / ePass2003
+        add(vendors, "ePass2003", "C:\\Windows\\System32\\eps2003csp11.dll");
+        add(vendors, "ePass2003-PF", "C:\\Program Files\\ePass2003\\pkcs11\\eps2003pkiP11.dll");
+
+        // Hypersecu HYP2003
+        add(vendors, "HYP2003", "C:\\Windows\\System32\\hyp2003csp11.dll");
+        add(vendors, "HYP2003-Alt", "C:\\Windows\\System32\\HYP2003_PKCS11.dll");
+
+        // WatchData ProxKey
         add(vendors, "WatchData", "C:\\Windows\\System32\\SignatureP11.dll");
-        add(vendors, "Feitian", "C:\\Windows\\System32\\eps2003csp11.dll");
+        add(vendors, "WatchData-Alt", "C:\\Windows\\System32\\wdpkcs.dll");
+        add(vendors, "WatchData-PF", "C:\\Program Files\\Watchdata\\Watchdata ProxKey CSP\\SignatureP11.dll");
+
+        // Longmai mToken (CryptoID / GM3000)
+        add(vendors, "mToken", "C:\\Windows\\System32\\CryptoIDA_pkcs11.dll");
+        add(vendors, "mToken-Alt", "C:\\Windows\\System32\\mtoken_pkcs11.dll");
+        add(vendors, "mToken-GM3000", "C:\\Windows\\System32\\gm3000_pkcs11.dll");
+
+        // SafeNet / Thales eToken
+        add(vendors, "eToken", "C:\\Windows\\System32\\eTPKCS11.dll");
+        add(vendors, "eToken-PF", "C:\\Program Files\\SafeNet\\Authentication\\SAC\\x64\\eTPKCS11.dll");
+
+        // InnaITKey
+        add(vendors, "InnaIT", "C:\\Windows\\System32\\InnaITPKCS11Driver.dll");
+
+        // SafeSign / StarKey / TrustKey
+        add(vendors, "SafeSign", "C:\\Windows\\System32\\aetpkss1.dll");
+        add(vendors, "StarSign", "C:\\Windows\\System32\\StarSignPKCS11.dll");
+        add(vendors, "TrustKey", "C:\\Windows\\System32\\trustkey_pkcs11.dll");
+
+        // eMudhra Custom
+        add(vendors, "eMudhra", "C:\\Program Files\\eMudhra\\emudhra-pkcs11.dll");
+
+        // Gemalto & Bit4id
+        add(vendors, "Gemalto", "C:\\Windows\\System32\\gclib.dll");
+        add(vendors, "Bit4id", "C:\\Windows\\System32\\bit4xpki.dll");
+
         for (String entry : configuredLibraries.split(";")) {
             if (entry.isBlank()) {
                 continue;

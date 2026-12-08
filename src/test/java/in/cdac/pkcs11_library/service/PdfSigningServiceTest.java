@@ -102,7 +102,7 @@ class PdfSigningServiceTest {
             assertEquals(expectedWidth, rectangle.getWidth(), 0.01);
             assertEquals(expectedHeight, rectangle.getHeight(), 0.01);
             BufferedImage image = new PDFRenderer(document).renderImage(0);
-            assertTrue(hasDarkPixel(image, displayX, displayY), "Visible box must start at the selected display position");
+            assertTrue(hasDarkPixel(image, displayX, displayY), "Certificate text must render inside the selected display position");
             assertTrue(verify(cms(document.getLastSignatureDictionary(), result)));
         }
     }
@@ -240,8 +240,8 @@ class PdfSigningServiceTest {
     }
 
     private static boolean hasDarkPixel(BufferedImage image, int x, int y) {
-        for (int scanY = Math.max(0, y - 2); scanY <= Math.min(image.getHeight() - 1, y + 3); scanY++) {
-            for (int scanX = Math.max(0, x - 2); scanX <= Math.min(image.getWidth() - 1, x + 3); scanX++) {
+        for (int scanY = Math.max(0, y + 3); scanY <= Math.min(image.getHeight() - 1, y + 20); scanY++) {
+            for (int scanX = Math.max(0, x + 3); scanX <= Math.min(image.getWidth() - 1, x + 40); scanX++) {
                 int pixel = image.getRGB(scanX, scanY);
                 if (((pixel >> 16) & 0xff) < 180 && ((pixel >> 8) & 0xff) < 180 && (pixel & 0xff) < 180) {
                     return true;

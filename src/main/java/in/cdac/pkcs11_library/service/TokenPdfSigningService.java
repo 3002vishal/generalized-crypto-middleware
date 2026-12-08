@@ -2,6 +2,7 @@ package in.cdac.pkcs11_library.service;
 
 import in.cdac.pkcs11_library.dto.TokenSigningDtos.*;
 import in.cdac.pkcs11_library.model.PdfSignaturePlacement;
+import in.cdac.pkcs11_library.model.SignatureAppearance;
 import in.cdac.pkcs11_library.model.TokenInfo;
 import in.cdac.pkcs11_library.model.TokenSigningSession;
 import jakarta.annotation.PreDestroy;
@@ -120,10 +121,22 @@ public class TokenPdfSigningService {
 
     public synchronized byte[] sign(String origin, String sessionId, String alias, byte[] pdf,
                                     PdfSignaturePlacement placement) {
+        return sign(origin, sessionId, alias, pdf,
+                placement == null ? null : List.of(placement), SignatureAppearance.defaultAppearance());
+    }
+
+    public synchronized byte[] sign(String origin, String sessionId, String alias, byte[] pdf,
+                                    List<PdfSignaturePlacement> placements, SignatureAppearance appearance) {
         ActiveSession job = requireSession(origin, sessionId);
         try {
             if (pdf == null || pdf.length == 0) throw failure(HttpStatus.BAD_REQUEST, "Upload a PDF first.");
             if (pdf.length > maxPdfBytes) throw failure(HttpStatus.PAYLOAD_TOO_LARGE, "The PDF exceeds the bridge upload limit.");
+            if (placements == null || placements.isEmpty() || placements.size() > 100
+                    || placements.stream().anyMatch(Objects::isNull)) {
+                throw failure(HttpStatus.BAD_REQUEST, "Choose between 1 and 100 signature placements.");
+            }
+            for (PdfSignaturePlacement placement : placements) placement.validate();
+            if (appearance == null) throw failure(HttpStatus.BAD_REQUEST, "Choose a signature appearance.");
             if (alias == null || !job.certificates().containsKey(alias)) {
                 throw failure(HttpStatus.BAD_REQUEST, "Select an eligible signing certificate from this token session.");
             }
@@ -144,7 +157,7 @@ public class TokenPdfSigningService {
                 if (!(chain[i] instanceof X509Certificate x509)) throw new GeneralSecurityException("Invalid certificate chain.");
                 x509Chain[i] = x509;
             }
-            return pdfSigner.sign(pdf, key, x509Chain, job.session().getProvider(), placement);
+            return pdfSigner.sign(pdf, key, x509Chain, job.session().getProvider(), List.copyOf(placements), appearance);
         } catch (TokenSigningException ex) {
             throw ex;
         } catch (IllegalArgumentException ex) {

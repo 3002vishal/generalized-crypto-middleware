@@ -15,13 +15,14 @@
 
 	<groupId>in.cdac</groupId>
 	<artifactId>pkcs11-library</artifactId>
-	<version>0.0.1-SNAPSHOT</version>
+	<version>0.2.0</version>
 
 	<name>pkcs11-library</name>
 	<description>PKCS#11 REST API using Spring Boot</description>
 
 	<properties>
 		<java.version>17</java.version>
+		<bridge.build.directory>${project.basedir}/target</bridge.build.directory>
 	</properties>
 
 	<dependencies>
@@ -75,11 +76,22 @@
 	</dependencies>
 
 	<build>
+		<directory>${bridge.build.directory}</directory>
 		<plugins>
 
 			<plugin>
 				<groupId>org.springframework.boot</groupId>
 				<artifactId>spring-boot-maven-plugin</artifactId>
+				<configuration>
+					<mainClass>in.cdac.pkcs11_library.Pkcs11LibraryApplication</mainClass>
+				</configuration>
+				<executions>
+					<execution>
+						<goals>
+							<goal>build-info</goal>
+						</goals>
+					</execution>
+				</executions>
 			</plugin>
 
 		</plugins>

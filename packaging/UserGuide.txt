@@ -1,0 +1,28 @@
+CDAC Token Bridge 0.2
+
+Download the Windows ZIP from the signing website, extract the complete folder,
+and open CDAC Token Bridge.exe. Keep the app and runtime folders next to it.
+Java is included; Maven, a terminal, and a separate Java installation are not needed.
+The Windows installer is also available from the application administrator.
+
+The bridge window contains Start and Stop. Click Start before signing a PDF.
+Click Stop to release the local signing service. Closing the window stops the
+bridge and exits. There is no system tray mode or Windows login startup option.
+
+The address is always http://127.0.0.1:8080. You cannot change the port. If another
+application uses port 8080, the bridge explains the conflict. It never terminates
+that application. Stop an older bridge from its own window before starting this copy.
+
+Install your USB-token manufacturer's driver separately, then connect the token.
+The website shows Bridge connected and the bridge version after a connection check.
+Allow access to local apps if the browser asks. Signature images are visual
+appearances; the selected token certificate provides the actual digital signature.
+
+To sign: upload a PDF, optionally upload a PNG/JPEG of your handwritten signature,
+place it on the required pages, and choose Sign all with Token. Review the returned
+signed PDF on the website and use Download Signed PDF to save that same document.
+
+Logs remain under %LOCALAPPDATA%\CDAC\TokenBridge\logs. No PINs or private keys are
+stored there. An application administrator configures allowed website origins and
+vendor driver paths. Upgrading from the older installer removes its Windows login
+startup entry; a recognized legacy portable startup entry is cleaned up at launch.

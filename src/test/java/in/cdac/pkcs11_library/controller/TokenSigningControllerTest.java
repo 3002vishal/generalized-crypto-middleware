@@ -5,6 +5,8 @@ import in.cdac.pkcs11_library.dto.TokenSigningDtos.ConnectedToken;
 import in.cdac.pkcs11_library.dto.TokenSigningDtos.LoginResponse;
 import in.cdac.pkcs11_library.dto.TokenSigningDtos.TokensResponse;
 import in.cdac.pkcs11_library.model.PdfSignaturePlacement;
+import in.cdac.pkcs11_library.model.SignatureAppearance;
+import in.cdac.pkcs11_library.service.BridgeMetadata;
 import in.cdac.pkcs11_library.service.TokenPdfSigningService;
 import in.cdac.pkcs11_library.service.TokenSigningException;
 import org.junit.jupiter.api.Test;
@@ -41,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(TokenSigningController.class)
-@Import({TokenSigningWebConfiguration.class, TokenSigningErrorHandler.class})
+@Import({TokenSigningWebConfiguration.class, TokenSigningErrorHandler.class, BridgeMetadata.class})
 class TokenSigningControllerTest {
     private static final String ORIGIN = "http://localhost:3000";
     private static final String API = "/api/token-signing";
@@ -57,6 +59,10 @@ class TokenSigningControllerTest {
         mvc.perform(authorize(get(API + "/health")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("ready"))
+                .andExpect(jsonPath("$.application").value("cdac-token-bridge"))
+                .andExpect(jsonPath("$.version").value("0.2.0"))
+                .andExpect(jsonPath("$.apiVersion").value(2))
+                .andExpect(jsonPath("$.instanceId").isString())
                 .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, ORIGIN))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"));
@@ -160,7 +166,7 @@ class TokenSigningControllerTest {
         byte[] source = "%PDF-1.7\nsource".getBytes(StandardCharsets.US_ASCII);
         byte[] signed = "%PDF-1.7\nsigned".getBytes(StandardCharsets.US_ASCII);
         PdfSignaturePlacement placement = new PdfSignaturePlacement(2, .1, .2, .3, .15);
-        when(signingService.sign(eq(ORIGIN), eq("session-1"), eq("signing-alias"), aryEq(source), eq(placement)))
+        when(signingService.sign(eq(ORIGIN), eq("session-1"), eq("signing-alias"), aryEq(source), eq(List.of(placement)), any(SignatureAppearance.class)))
                 .thenReturn(signed);
         mvc.perform(authorize(signRequest(source)))
                 .andExpect(status().isOk())
@@ -169,7 +175,7 @@ class TokenSigningControllerTest {
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"Signed_Document.pdf\""))
                 .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, containsString("Content-Disposition")))
                 .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
-        verify(signingService).sign(eq(ORIGIN), eq("session-1"), eq("signing-alias"), aryEq(source), eq(placement));
+        verify(signingService).sign(eq(ORIGIN), eq("session-1"), eq("signing-alias"), aryEq(source), eq(List.of(placement)), eq(SignatureAppearance.defaultAppearance()));
     }
 
     @Test
@@ -184,7 +190,7 @@ class TokenSigningControllerTest {
 
     @Test
     void sessionFailureIsReturnedAsJsonWithItsSpecificStatus() throws Exception {
-        when(signingService.sign(eq(ORIGIN), eq("session-1"), eq("signing-alias"), any(), any()))
+        when(signingService.sign(eq(ORIGIN), eq("session-1"), eq("signing-alias"), any(), any(List.class), any(SignatureAppearance.class)))
                 .thenThrow(new TokenSigningException(HttpStatus.UNAUTHORIZED, "The signing session expired."));
         mvc.perform(authorize(signRequest(new byte[] { 1 })))
                 .andExpect(status().isUnauthorized())
@@ -199,6 +205,50 @@ class TokenSigningControllerTest {
                 .andExpect(status().isNoContent())
                 .andExpect(content().string(""));
         verify(signingService).logout(ORIGIN, "session-1");
+    }
+
+    @Test
+    void batchSigningPassesAllPlacementsImageAndAppearanceAsOneJob() throws Exception {
+        byte[] pdf = "%PDF-source".getBytes(StandardCharsets.US_ASCII);
+        byte[] image = new byte[]{(byte) 137, 80, 78, 71};
+        byte[] signed = "%PDF-final".getBytes(StandardCharsets.US_ASCII);
+        List<PdfSignaturePlacement> placements = List.of(new PdfSignaturePlacement(0, .1, .2, .3, .15),
+                new PdfSignaturePlacement(2, .2, .4, .3, .15));
+        when(signingService.sign(eq(ORIGIN), eq("session-1"), eq("key"), aryEq(pdf), eq(placements), any(SignatureAppearance.class)))
+                .thenReturn(signed);
+        mvc.perform(authorize(multipart(API + "/sign")
+                        .file(new MockMultipartFile("pdfDocument", "source.pdf", "application/pdf", pdf))
+                        .file(new MockMultipartFile("signatureImage", "handwriting.png", "image/png", image))
+                        .param("placements", "[{\"pageNumber\":0,\"percentX\":0.1,\"percentY\":0.2,\"percentWidth\":0.3,\"percentHeight\":0.15},"
+                                + "{\"pageNumber\":2,\"percentX\":0.2,\"percentY\":0.4,\"percentWidth\":0.3,\"percentHeight\":0.15}]")
+                        .param("showDetails", "false").param("alias", "key").header("X-Bridge-Session", "session-1")))
+                .andExpect(status().isOk()).andExpect(content().bytes(signed));
+        verify(signingService).sign(eq(ORIGIN), eq("session-1"), eq("key"), aryEq(pdf), eq(placements),
+                org.mockito.ArgumentMatchers.argThat(appearance -> !appearance.showDetails() && java.util.Arrays.equals(image, appearance.imageBytes())));
+        verify(signingService).logout(ORIGIN, "session-1");
+    }
+
+    @Test
+    void invalidBatchJsonReleasesSessionWithoutSigningOrEchoingPayload() throws Exception {
+        mvc.perform(authorize(multipart(API + "/sign")
+                        .file(new MockMultipartFile("pdfDocument", "source.pdf", "application/pdf", new byte[]{1}))
+                        .param("placements", "private-invalid-payload").param("alias", "key")
+                        .header("X-Bridge-Session", "session-1")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").exists())
+                .andExpect(content().string(not(containsString("private-invalid-payload"))));
+        verify(signingService).logout(ORIGIN, "session-1");
+        org.mockito.Mockito.verify(signingService, org.mockito.Mockito.never()).sign(any(), any(), any(), any(), any(List.class), any(SignatureAppearance.class));
+    }
+
+    @Test
+    void imageUploadLimitIsEnforcedBeforeSigningAndSessionReleased() throws Exception {
+        mvc.perform(authorize(multipart(API + "/sign")
+                        .file(new MockMultipartFile("pdfDocument", "source.pdf", "application/pdf", new byte[]{1}))
+                        .file(new MockMultipartFile("signatureImage", "image.png", "image/png", new byte[2 * 1024 * 1024 + 1]))
+                        .param("placements", "[]").param("alias", "key").header("X-Bridge-Session", "session-1")))
+                .andExpect(status().isPayloadTooLarge()).andExpect(jsonPath("$.error").value("The signature image must be 2 MiB or less."));
+        verify(signingService).logout(ORIGIN, "session-1");
+        org.mockito.Mockito.verify(signingService, org.mockito.Mockito.never()).sign(any(), any(), any(), any(), any(List.class), any(SignatureAppearance.class));
     }
 
     @Test

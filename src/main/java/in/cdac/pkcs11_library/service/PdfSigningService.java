@@ -1,9 +1,11 @@
 package in.cdac.pkcs11_library.service;
 
 import in.cdac.pkcs11_library.model.PdfSignaturePlacement;
+import in.cdac.pkcs11_library.model.SignatureAppearance;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSDictionary;
+import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -13,7 +15,10 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDFont;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
-import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationWidget;
+import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
+import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotation;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationRubberStamp;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceDictionary;
 import org.apache.pdfbox.pdmodel.interactive.annotation.PDAppearanceStream;
 import org.apache.pdfbox.pdmodel.interactive.digitalsignature.ExternalSigningSupport;
@@ -47,7 +52,12 @@ import org.springframework.stereotype.Service;
 
 import javax.naming.ldap.LdapName;
 import javax.naming.ldap.Rdn;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.awt.geom.AffineTransform;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -60,6 +70,7 @@ import java.security.cert.X509Certificate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Hashtable;
 import java.util.List;
@@ -67,19 +78,35 @@ import java.util.List;
 /** Prepares and signs a PDF locally. The supplied private key can remain inside a PKCS#11 token. */
 @Service
 public class PdfSigningService {
+    public static final int MAX_PLACEMENTS = 100;
     private static final Provider SOFTWARE_CRYPTO = new BouncyCastleProvider();
     private static final int SIGNATURE_SPACE = 64 * 1024;
 
     public byte[] sign(byte[] pdfBytes, PrivateKey privateKey, X509Certificate[] certificateChain,
                        Provider tokenProvider, PdfSignaturePlacement placement)
             throws IOException, GeneralSecurityException {
+        if (placement == null) throw new IllegalArgumentException("Choose a signature position.");
+        return sign(pdfBytes, privateKey, certificateChain, tokenProvider,
+                List.of(placement), SignatureAppearance.defaultAppearance());
+    }
+
+    /** All visible placements are prepared before one certificate signature protects the completed PDF. */
+    public byte[] sign(byte[] pdfBytes, PrivateKey privateKey, X509Certificate[] certificateChain,
+                       Provider tokenProvider, List<PdfSignaturePlacement> placements, SignatureAppearance appearance)
+            throws IOException, GeneralSecurityException {
         if (pdfBytes == null || pdfBytes.length == 0) {
             throw new IllegalArgumentException("Upload a PDF first.");
         }
-        if (placement == null) {
-            throw new IllegalArgumentException("Choose a signature position.");
+        if (placements == null || placements.isEmpty() || placements.size() > MAX_PLACEMENTS) {
+            throw new IllegalArgumentException("Choose between 1 and 100 signature placements.");
         }
-        placement.validate();
+        List<PdfSignaturePlacement> requested = new ArrayList<>(placements);
+        for (PdfSignaturePlacement placement : requested) {
+            if (placement == null) throw new IllegalArgumentException("Each signature placement must have a page and position.");
+            placement.validate();
+        }
+        if (appearance == null) appearance = SignatureAppearance.defaultAppearance();
+        BufferedImage uploadedImage = readSignatureImage(appearance);
         if (privateKey == null || tokenProvider == null || certificateChain == null
                 || certificateChain.length == 0 || Arrays.stream(certificateChain).anyMatch(c -> c == null)) {
             throw new GeneralSecurityException("The selected certificate does not have an available signing key.");
@@ -95,15 +122,15 @@ public class PdfSigningService {
             if (document.isEncrypted()) {
                 throw new IllegalArgumentException("Encrypted PDFs are not supported. Upload an unencrypted copy.");
             }
-            if (placement.pageNumber() >= document.getNumberOfPages()) {
-                throw new IllegalArgumentException("The selected signature page does not exist.");
-            }
             rejectCertificationRestrictions(document);
-            PDPage page = document.getPage(placement.pageNumber());
-            int rotation = Math.floorMod(page.getRotation(), 360);
-            if (rotation % 90 != 0) {
-                throw new IllegalArgumentException("This PDF has an unsupported page rotation.");
+            List<AppearanceGeometry> geometry = new ArrayList<>();
+            for (PdfSignaturePlacement placement : requested) {
+                if (placement.pageNumber() >= document.getNumberOfPages()) {
+                    throw new IllegalArgumentException("A selected signature page does not exist.");
+                }
+                geometry.add(appearanceGeometry(document.getPage(placement.pageNumber()), placement));
             }
+            PDImageXObject image = uploadedImage == null ? null : LosslessFactory.createFromImage(document, uploadedImage);
             PDSignature signature = new PDSignature();
             signature.setFilter(PDSignature.FILTER_ADOBE_PPKLITE);
             signature.setSubFilter(PDSignature.SUBFILTER_ETSI_CADES_DETACHED);
@@ -111,15 +138,32 @@ public class PdfSigningService {
             signature.setReason("Digitally signed using a USB token");
             Calendar signingTime = Calendar.getInstance();
             signature.setSignDate(signingTime);
-            options.setPage(placement.pageNumber());
+            options.setPage(requested.get(0).pageNumber());
             options.setPreferredSignatureSize(SIGNATURE_SPACE);
             document.addSignature(signature, options);
             PDSignatureField field = document.getSignatureFields().stream()
                     .filter(candidate -> candidate.getSignature() != null
                             && candidate.getSignature().getCOSObject() == signature.getCOSObject())
                     .findFirst().orElseThrow(() -> new IOException("Could not create a PDF signature field."));
-            addVisibleAppearance(document, page, field, placement, signerName,
-                    signingTime.toInstant().atZone(signingTime.getTimeZone().toZoneId()), rotation);
+            field.setReadOnly(true);
+            ZonedDateTime displayedTime = signingTime.toInstant().atZone(signingTime.getTimeZone().toZoneId());
+            for (int index = 0; index < requested.size(); index++) {
+                PDPage page = document.getPage(requested.get(index).pageNumber());
+                PDAnnotation annotation;
+                if (index == 0) {
+                    annotation = field.getWidgets().get(0);
+                } else {
+                    // Repeated visible marks are covered by the one digital signature. They are
+                    // not additional signature fields and never reuse its cryptographic bytes.
+                    PDAnnotationRubberStamp stamp = new PDAnnotationRubberStamp();
+                    stamp.setName("SignatureAppearance");
+                    stamp.setContents("Signature appearance for " + signerName);
+                    page.getAnnotations().add(stamp);
+                    annotation = stamp;
+                }
+                addVisibleAppearance(document, page, annotation, geometry.get(index), signerName,
+                        displayedTime, image, appearance.showDetails());
+            }
             ExternalSigningSupport signing = document.saveIncrementalForExternalSigning(output);
             try (InputStream content = signing.getContent()) {
                 signing.setSignature(createCms(content, privateKey, certificateChain, tokenProvider, algorithm));
@@ -246,21 +290,68 @@ public class PdfSigningService {
         }
     }
 
-    private static void addVisibleAppearance(PDDocument document, PDPage page, PDSignatureField field,
-                                              PdfSignaturePlacement placement, String signerName,
-                                              ZonedDateTime signingTime, int rotation) throws IOException {
+    private static BufferedImage readSignatureImage(SignatureAppearance appearance) throws IOException {
+        byte[] bytes = appearance.imageBytes();
+        if (bytes == null) {
+            if (!appearance.showDetails()) {
+                throw new IllegalArgumentException("Upload a signature image or enable certificate name and date.");
+            }
+            return null;
+        }
+        if (bytes.length == 0) throw new IllegalArgumentException("The signature image is empty. Upload a valid PNG or JPEG image.");
+        if (bytes.length > SignatureAppearance.MAX_IMAGE_BYTES) {
+            throw new IllegalArgumentException("Choose a signature image of 2 MiB or less.");
+        }
+        // Decode only bounded PNG/JPEG rasters, without a temporary disk cache. ImageIO's
+        // dimensions are checked before pixel allocation, including highly compressed uploads.
+        try (MemoryCacheImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
+            var readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) throw new IllegalArgumentException("Upload a valid PNG or JPEG signature image.");
+            ImageReader reader = readers.next();
+            try {
+                String format = reader.getFormatName();
+                if (!"PNG".equalsIgnoreCase(format) && !"JPEG".equalsIgnoreCase(format) && !"JPG".equalsIgnoreCase(format)) {
+                    throw new IllegalArgumentException("Only PNG and JPEG signature images are supported.");
+                }
+                reader.setInput(input, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width < 1 || height < 1 || width > 4096 || height > 4096 || (long) width * height > 16_000_000) {
+                    throw new IllegalArgumentException("Signature images must be at most 4096 pixels per side and 16 megapixels.");
+                }
+                BufferedImage image = reader.read(0);
+                if (image == null) throw new IllegalArgumentException("Upload a valid PNG or JPEG signature image.");
+                return image;
+            } catch (IOException exception) {
+                throw new IllegalArgumentException("The signature image is damaged or cannot be decoded.", exception);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    private record AppearanceGeometry(PDRectangle rectangle, float width, float height, int rotation) { }
+
+    private static AppearanceGeometry appearanceGeometry(PDPage page, PdfSignaturePlacement placement) {
         PDRectangle crop = page.getCropBox();
         float pageWidth = crop.getWidth();
         float pageHeight = crop.getHeight();
-        if (!(pageWidth > 0) || !(pageHeight > 0)) {
+        if (!Float.isFinite(pageWidth) || !Float.isFinite(pageHeight)
+                || !Float.isFinite(crop.getLowerLeftX()) || !Float.isFinite(crop.getLowerLeftY())
+                || !(pageWidth > 0) || !(pageHeight > 0)) {
             throw new IllegalArgumentException("This PDF has invalid page dimensions.");
         }
+        int rotation = Math.floorMod(page.getRotation(), 360);
+        if (rotation % 90 != 0) throw new IllegalArgumentException("This PDF has an unsupported page rotation.");
         float displayWidth = rotation == 90 || rotation == 270 ? pageHeight : pageWidth;
         float displayHeight = rotation == 90 || rotation == 270 ? pageWidth : pageHeight;
         float x = (float) (placement.percentX() * displayWidth);
         float y = (float) (placement.percentY() * displayHeight);
         float width = (float) (placement.percentWidth() * displayWidth);
         float height = (float) (placement.percentHeight() * displayHeight);
+        if (!(width > 0) || !(height > 0) || !Float.isFinite(width) || !Float.isFinite(height)) {
+            throw new IllegalArgumentException("Choose a signature placement with a visible width and height.");
+        }
         PDRectangle rectangle = switch (rotation) {
             case 90 -> new PDRectangle(crop.getLowerLeftX() + y, crop.getLowerLeftY() + x, height, width);
             case 180 -> new PDRectangle(crop.getLowerLeftX() + pageWidth - x - width,
@@ -270,14 +361,28 @@ public class PdfSigningService {
             default -> new PDRectangle(crop.getLowerLeftX() + x,
                     crop.getLowerLeftY() + pageHeight - y - height, width, height);
         };
-        PDAnnotationWidget widget = field.getWidgets().get(0);
-        widget.setRectangle(rectangle);
-        widget.setPage(page);
-        widget.setPrinted(true);
+        return new AppearanceGeometry(rectangle, width, height, rotation);
+    }
+
+    private static void addVisibleAppearance(PDDocument document, PDPage page, PDAnnotation annotation,
+                                             AppearanceGeometry geometry, String signerName, ZonedDateTime signingTime,
+                                             PDImageXObject image, boolean showDetails) throws IOException {
+        float width = geometry.width();
+        float height = geometry.height();
+        annotation.setRectangle(geometry.rectangle());
+        annotation.setPage(page);
+        annotation.setPrinted(true);
+        annotation.setReadOnly(true);
+        annotation.setLocked(true);
+        COSArray border = new COSArray();
+        border.add(COSInteger.ZERO);
+        border.add(COSInteger.ZERO);
+        border.add(COSInteger.ZERO);
+        annotation.setBorder(border);
         PDAppearanceStream stream = new PDAppearanceStream(document);
         stream.setResources(new PDResources());
         stream.setBBox(new PDRectangle(width, height));
-        stream.setMatrix(switch (rotation) {
+        stream.setMatrix(switch (geometry.rotation()) {
             case 90 -> new AffineTransform(0, 1, -1, 0, height, 0);
             case 180 -> new AffineTransform(-1, 0, 0, -1, width, height);
             case 270 -> new AffineTransform(0, -1, 1, 0, 0, width);
@@ -285,34 +390,44 @@ public class PdfSigningService {
         });
         PDFont font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
         float padding = Math.min(4, Math.min(width, height) / 10);
-        float fontSize = Math.max(1, Math.min(10, (height - 2 * padding) / 4));
+        float textHeight = showDetails ? image == null ? height : height * .35f : 0;
         try (PDPageContentStream content = new PDPageContentStream(document, stream)) {
-            content.setNonStrokingColor(1f);
-            content.addRect(0, 0, width, height);
-            content.fill();
+            // The appearance has no fixed outline or opaque background. Transparent PNG
+            // pixels remain transparent, and the image is contained without distortion.
             content.addRect(0, 0, width, height);
             content.clip();
-            content.setStrokingColor(0.25f);
-            content.setLineWidth(0.5f);
-            content.addRect(0.25f, 0.25f, Math.max(0, width - 0.5f), Math.max(0, height - 0.5f));
-            content.stroke();
-            content.setNonStrokingColor(0.1f);
-            content.beginText();
-            content.setFont(font, fontSize);
-            content.setLeading(fontSize * 1.25f);
-            content.newLineAtOffset(padding, height - padding - fontSize);
-            List<String> lines = List.of("Digitally signed by", signerName,
-                    signingTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm XXX")));
-            for (String line : lines) {
-                content.showText(fitText(font, line, fontSize, Math.max(0, width - 2 * padding)));
-                content.newLine();
+            if (image != null) {
+                float availableHeight = height - textHeight;
+                float scale = Math.min(width / image.getWidth(), availableHeight / image.getHeight());
+                float imageWidth = image.getWidth() * scale;
+                float imageHeight = image.getHeight() * scale;
+                content.drawImage(image, (width - imageWidth) / 2,
+                        textHeight + (availableHeight - imageHeight) / 2, imageWidth, imageHeight);
             }
-            content.endText();
+            if (showDetails) {
+                float fontSize = Math.max(1, Math.min(image == null ? 10 : 9,
+                        (textHeight - 2 * padding) / (image == null ? 4 : 2.5f)));
+                content.setNonStrokingColor(0.1f);
+                content.beginText();
+                content.setFont(font, fontSize);
+                content.setLeading(fontSize * 1.25f);
+                content.newLineAtOffset(padding, textHeight - padding - fontSize);
+                String date = signingTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm XXX"));
+                List<String> lines = image == null ? List.of("Digitally signed by", signerName, date) : List.of(signerName, date);
+                for (String line : lines) {
+                    content.showText(fitText(font, line, fontSize, Math.max(0, width - 2 * padding)));
+                    content.newLine();
+                }
+                content.endText();
+            }
         }
         PDAppearanceDictionary appearance = new PDAppearanceDictionary();
         appearance.setNormalAppearance(stream);
-        widget.setAppearance(appearance);
-        widget.getCOSObject().setNeedToBeUpdated(true);
+        annotation.setAppearance(appearance);
+        annotation.getCOSObject().setNeedToBeUpdated(true);
+        if (page.getCOSObject().getDictionaryObject(COSName.ANNOTS) instanceof COSArray annotations) {
+            annotations.setNeedToBeUpdated(true);
+        }
         page.getCOSObject().setNeedToBeUpdated(true);
     }
 

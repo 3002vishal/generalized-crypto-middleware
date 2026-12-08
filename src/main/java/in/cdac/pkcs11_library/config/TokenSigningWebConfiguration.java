@@ -53,14 +53,21 @@ public class TokenSigningWebConfiguration {
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                     throws ServletException, IOException {
                 String path = request.getRequestURI().substring(request.getContextPath().length());
-                if (path.startsWith("/api/token-signing/")) {
+                if ("/bridge/identity".equals(path)) {
+                    // This public local identity contains no token, credential, or document data.
+                    // It deliberately grants no CORS access; browser signing still uses guarded health.
+                    if (!isLoopbackHost(request.getServerName())) {
+                        reject(response, 403, "The bridge identity is available only through a loopback hostname.");
+                        return;
+                    }
+                    response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+                    response.setHeader("X-Content-Type-Options", "nosniff");
+                    chain.doFilter(request, response);
+                } else if (path.startsWith("/api/token-signing/")) {
                     // Require the exact website origin and a custom, preflighted header. CORS alone
                     // does not authenticate a request. The login additionally creates a secret job ID.
                     String origin = request.getHeader(HttpHeaders.ORIGIN);
-                    String host = request.getServerName();
-                    boolean localHost = "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
-                            || "::1".equals(host) || "[::1]".equals(host);
-                    if (!localHost || origin == null || !allowed.contains(origin)
+                    if (!isLoopbackHost(request.getServerName()) || origin == null || !allowed.contains(origin)
                             || (!CorsUtils.isPreFlightRequest(request) && !"token-signing".equals(request.getHeader("X-Bridge-Request")))) {
                         reject(response, 403, "This website is not authorized to use the local token bridge.");
                         return;
@@ -95,6 +102,11 @@ public class TokenSigningWebConfiguration {
             throw new IllegalArgumentException("bridge.allowed-origins must contain exact website origins without wildcards.");
         }
         return origins;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        return "localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host)
+                || "::1".equals(host) || "[::1]".equals(host);
     }
 
     private static void reject(HttpServletResponse response, int status, String message) throws IOException {

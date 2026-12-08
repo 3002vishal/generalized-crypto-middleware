@@ -2,6 +2,7 @@ package in.cdac.pkcs11_library.service;
 
 import in.cdac.pkcs11_library.dto.TokenSigningDtos.*;
 import in.cdac.pkcs11_library.model.PdfSignaturePlacement;
+import in.cdac.pkcs11_library.model.SignatureAppearance;
 import in.cdac.pkcs11_library.model.TokenInfo;
 import in.cdac.pkcs11_library.model.TokenSigningSession;
 import in.cdac.pkcs11_library.model.Vendor;
@@ -157,10 +158,10 @@ class TokenPdfSigningServiceTest {
         byte[] pdf = "%PDF-example".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         byte[] signed = "%PDF-signed".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         PdfSignaturePlacement placement = new PdfSignaturePlacement(0, .1, .2, .3, .15);
-        when(signer.sign(eq(pdf), eq(key), any(X509Certificate[].class), eq(provider), eq(placement))).thenReturn(signed);
+        when(signer.sign(eq(pdf), eq(key), any(X509Certificate[].class), eq(provider), eq(List.of(placement)), any(SignatureAppearance.class))).thenReturn(signed);
         assertThat(service.sign(ORIGIN, response.sessionId(), "signing-key", pdf, placement)).isSameAs(signed);
         verify(session).close();
-        verify(signer).sign(eq(pdf), eq(key), argThat(chain -> chain.length == 1 && chain[0] == certificate), eq(provider), eq(placement));
+        verify(signer).sign(eq(pdf), eq(key), argThat(chain -> chain.length == 1 && chain[0] == certificate), eq(provider), eq(List.of(placement)), eq(SignatureAppearance.defaultAppearance()));
         assertStatus(HttpStatus.UNAUTHORIZED, () -> service.sign(ORIGIN, response.sessionId(), "signing-key", pdf, placement));
     }
 
@@ -194,7 +195,7 @@ class TokenPdfSigningServiceTest {
     @Test
     void signingFailureClosesSessionAndReturnsSafeError() throws Exception {
         LoginResponse response = login();
-        when(signer.sign(any(), any(), any(), any(), any())).thenThrow(new IOException("private filesystem details"));
+        when(signer.sign(any(), any(), any(), any(), any(List.class), any(SignatureAppearance.class))).thenThrow(new IOException("private filesystem details"));
         assertThatThrownBy(() -> service.sign(ORIGIN, response.sessionId(), "signing-key", new byte[]{1}, placement()))
                 .isInstanceOf(TokenSigningException.class).hasMessageContaining("PDF could not be signed").hasMessageNotContaining("private filesystem");
         verify(session).close();
@@ -219,6 +220,29 @@ class TokenPdfSigningServiceTest {
         when(legacy.isLoggedIn()).thenReturn(true);
         assertStatus(HttpStatus.CONFLICT, () -> service.tokens(ORIGIN));
         verifyNoInteractions(signer);
+    }
+
+    @Test
+    void batchAppearanceUsesOneBoundSigningOperationAndOneSession() throws Exception {
+        LoginResponse response = login();
+        List<PdfSignaturePlacement> placements = List.of(placement(), new PdfSignaturePlacement(1, .2, .4, .3, .15));
+        SignatureAppearance appearance = new SignatureAppearance(new byte[]{1, 2, 3}, false);
+        byte[] pdf = new byte[]{4, 5, 6};
+        byte[] signed = new byte[]{7, 8, 9};
+        when(signer.sign(eq(pdf), eq(key), any(X509Certificate[].class), eq(provider), eq(placements), eq(appearance))).thenReturn(signed);
+        assertThat(service.sign(ORIGIN, response.sessionId(), "signing-key", pdf, placements, appearance)).isEqualTo(signed);
+        verify(signer).sign(eq(pdf), eq(key), any(X509Certificate[].class), eq(provider), eq(placements), eq(appearance));
+        verify(session).close();
+    }
+
+    @Test
+    void invalidPlacementListCannotReadPrivateKey() throws Exception {
+        LoginResponse response = login();
+        assertStatus(HttpStatus.BAD_REQUEST, () -> service.sign(ORIGIN, response.sessionId(), "signing-key", new byte[]{1},
+                List.of(), SignatureAppearance.defaultAppearance()));
+        verify(store, never()).getKey(anyString(), any());
+        verifyNoInteractions(signer);
+        verify(session).close();
     }
 
     private String discover() { return service.tokens(ORIGIN).tokens().get(0).id(); }
